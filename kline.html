@@ -1,0 +1,131 @@
+<!DOCTYPE html><html><head><meta charset="UTF-8"><title>K线图表</title><script src="https://unpkg.com/lightweight-charts@3.8.0/dist/lightweight-charts.standalone.production.js"></script><style>
+#infoPanel{position:absolute;background:rgba(255,255,255,0.9);border:1px solid #ccc;padding:10px;z-index:10;display:none;font-size: 9px;
+}}
+#sliderContainer{position:absolute;bottom:20px;left:20px;right:20px;background:rgba(255,255,255,0.9);padding:10px;border:1px solid #ccc;z-index:10}</style>
+</head>
+
+<body><div id="chart" style="width:100%;height:100vh"></div><div id="infoPanel">
+</div><div id="sliderContainer"><input type="range" id="closeSlider" min="0" max="0" step="0.01" style="width:100%">
+<div id="sliderValue">收盘价: </div></div><script>
+let chart, candleSeries, bbUpperSeries, bbMiddleSeries, bbLowerSeries;
+let candleData = [], bbUpper = [], bbMiddle = [], bbLower = [];
+const period = 21, multiplier = 3;
+
+window.onload = () => {
+    chart = LightweightCharts.createChart(document.getElementById('chart'), {
+        layout: { textColor: '#333', background: { color: '#fff' } },
+        grid: { vertLines: { color: '#eee' }, horzLines: { color: '#eee' } },
+        timeScale: { timeVisible: true, secondsVisible: false },
+        crosshair: { mode: LightweightCharts.CrosshairMode.Normal }
+    });
+    
+    candleSeries = chart.addCandlestickSeries();
+    bbUpperSeries = chart.addLineSeries({ color: 'rgba(156,39,176,0.7)', lineWidth: 1 });
+    bbMiddleSeries = chart.addLineSeries({ color: 'rgba(33,150,243,0.7)', lineWidth: 1 });
+    bbLowerSeries = chart.addLineSeries({ color: 'rgba(156,39,176,0.7)', lineWidth: 1 });
+
+    fetch('http://127.0.0.1:1122/r=m12')
+        .then(res => res.json())
+        .then(data => {
+            candleData = data.map(d => ({
+                time: d.time / 1000,
+                open: d.open,
+                high: d.high,
+                low: d.low,
+                close: d.close,
+                volume: d.volume
+            }));
+            
+            candleSeries.setData(candleData);
+            calculateBollingerBands();
+            chart.timeScale().fitContent();
+            
+            const lastCandle = candleData[candleData.length-1];
+			document.getElementById('closeSlider').min = lastCandle.low*0.5;
+            document.getElementById('closeSlider').max = lastCandle.high*2;
+            document.getElementById('closeSlider').value = lastCandle.close;
+            
+        });
+
+    chart.subscribeCrosshairMove(param => {
+        const infoPanel = document.getElementById('infoPanel');
+        if (!param.time || !param.point) {
+            infoPanel.style.display = 'none';
+            return;
+        }
+        
+        const index = candleData.findIndex(d => d.time === param.time);
+        if (index === -1) return;
+        
+        const candle = candleData[index];
+        const bbU = bbUpper.find(d => d.time === param.time)?.value;
+        const bbM = bbMiddle.find(d => d.time === param.time)?.value;
+        const bbL = bbLower.find(d => d.time === param.time)?.value;
+        
+        infoPanel.style.display = 'block';
+        infoPanel.style.left = param.point.x + 10 + 'px';
+        infoPanel.style.top = param.point.y + 10 + 'px';
+        infoPanel.innerHTML = `
+            <div>时间: ${new Date(candle.time * 1000).toLocaleString()}</div>
+            <div>开盘: ${candle.open.toFixed(2)}</div>
+            <div>最高: ${candle.high.toFixed(2)}</div>
+            <div>最低: ${candle.low.toFixed(2)}</div>
+            <div>收盘: ${candle.close.toFixed(2)}</div>
+            <div>成交量: ${candle.volume.toFixed(2)}</div>
+            ${bbU ? `<div>布林上轨: ${bbU.toFixed(2)}</div>` : ''}
+            ${bbM ? `<div>布林中轨: ${bbM.toFixed(2)}</div>` : ''}
+            ${bbL ? `<div>布林下轨: ${bbL.toFixed(2)}</div>` : ''}
+        `;
+    });
+
+    document.getElementById('closeSlider').addEventListener('input', e => {
+        if (candleData.length === 0) return;
+        
+        const newClose = parseFloat(e.target.value);
+        const lastIndex = candleData.length - 1;
+        
+        candleData[lastIndex].close = newClose;
+        candleSeries.update({
+            time: candleData[lastIndex].time,
+            open: candleData[lastIndex].open,
+            high: candleData[lastIndex].high,
+            low: candleData[lastIndex].low,
+            close: newClose
+        });
+        const closeSlider=document.getElementById('closeSlider');
+        document.getElementById('sliderValue').innerText = 
+            `收盘价: ${newClose.toFixed(2)} (调整范围: ${closeSlider.min} - ${closeSlider.max})`;
+        
+        calculateBollingerBands();
+    });
+
+    chart.applyOptions({
+        handleScroll: { mouseWheel: true, pressedMouseMove: true },
+        handleScale: { mouseWheel: true, pinch: true }
+    });
+};
+
+function calculateBollingerBands() {
+    bbUpper = [];
+    bbMiddle = [];
+    bbLower = [];
+    
+    for (let i = period - 1; i < candleData.length; i++) {
+        let sum = 0;
+        for (let j = 0; j < period; j++) sum += candleData[i - j].close;
+        const sma = sum / period;
+        let stdDev = 0;
+        for (let j = 0; j < period; j++) stdDev += Math.pow(candleData[i - j].close - sma, 2);
+        stdDev = Math.sqrt(stdDev / period);
+        
+        bbUpper.push({ time: candleData[i].time, value: sma + multiplier * stdDev });
+        bbMiddle.push({ time: candleData[i].time, value: sma });
+        bbLower.push({ time: candleData[i].time, value: sma - multiplier * stdDev });
+    }
+    
+    bbUpperSeries.setData(bbUpper);
+    bbMiddleSeries.setData(bbMiddle);
+    bbLowerSeries.setData(bbLower);
+}
+</script></body></html>
+
